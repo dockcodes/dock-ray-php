@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 1.6.0
+
+- Dropped the abandoned `php-http/message-factory` package from the requirements
+  (`composer audit` reported it). The SDK uses only PSR-17 factories;
+  `psr/http-client` is now required explicitly.
+- symfony/http-client older than 6.3 (PHP 7.4 and 8.0) cannot build its
+  `HttplugClient` without that package. The SDK then sends events through
+  Symfony's `Psr18Client` wrapped in `EmulatedHttpAsyncClient` (synchronous
+  delivery, same timeout and proxy settings) instead of failing to find a client.
+
 ## 1.5.0 — 2026-10-14
 
 - Added Drupal Composer inventory with the installed Drupal core version.

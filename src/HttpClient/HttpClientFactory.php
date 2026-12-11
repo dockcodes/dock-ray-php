@@ -9,6 +9,7 @@ use Dock\Ray\HttpClient\Plugin\GzipEncoderPlugin;
 use Dock\Ray\Options;
 use GuzzleHttp\RequestOptions as GuzzleHttpClientOptions;
 use Http\Adapter\Guzzle7\Client as GuzzleHttpClient;
+use Http\Client\Common\EmulatedHttpAsyncClient;
 use Http\Client\Common\Plugin\AuthenticationPlugin;
 use Http\Client\Common\Plugin\DecoderPlugin;
 use Http\Client\Common\Plugin\ErrorPlugin;
@@ -21,6 +22,7 @@ use Http\Discovery\HttpAsyncClientDiscovery;
 use Psr\Http\Message\StreamFactoryInterface;
 use Symfony\Component\HttpClient\HttpClient as SymfonyHttpClient;
 use Symfony\Component\HttpClient\HttplugClient as SymfonyHttplugClient;
+use Symfony\Component\HttpClient\Psr18Client as SymfonyPsr18Client;
 
 final class HttpClientFactory implements HttpClientFactoryInterface
 {
@@ -79,7 +81,8 @@ final class HttpClientFactory implements HttpClientFactoryInterface
 
         $client = $this->trySymfonyClient($proxy)
             ?? $this->tryGuzzleClient($proxy)
-            ?? $this->tryCurlClient($proxy);
+            ?? $this->tryCurlClient($proxy)
+            ?? $this->trySymfonyPsr18Client($proxy);
 
         if (null !== $client) {
             return $client;
@@ -92,7 +95,7 @@ final class HttpClientFactory implements HttpClientFactoryInterface
         try {
             return HttpAsyncClientDiscovery::find();
         } catch (\Throwable $exception) {
-            throw new \RuntimeException('DockRay found no usable HTTP client. The SDK ships with symfony/http-client; on PHP 7.4 that client additionally needs the "php-http/message-factory" package. Installing "php-http/curl-client" or "php-http/guzzle7-adapter" also resolves this.', 0, $exception);
+            throw new \RuntimeException('DockRay found no usable HTTP client. The SDK ships with symfony/http-client; installing "php-http/curl-client" or "php-http/guzzle7-adapter" also resolves this.', 0, $exception);
         }
     }
 
@@ -101,9 +104,10 @@ final class HttpClientFactory implements HttpClientFactoryInterface
      *
      * `class_exists()` uruchamia autoloader, a niektóre klasy klientów rzucają
      * wyjątek już przy wczytaniu pliku, gdy brakuje ich własnej zależności -
-     * tak robi `HttplugClient` z symfony/http-client 5.4 bez pakietu
-     * `php-http/message-factory`. Niekompletna instalacja jednego klienta ma
-     * zejść na następnego, a nie zabić żądanie, które monitorujemy.
+     * tak robi `HttplugClient` z symfony/http-client starszego niż 6.3 bez
+     * porzuconego pakietu `php-http/message-factory`, którego SDK już nie wymaga.
+     * Niekompletna instalacja jednego klienta ma zejść na następnego, a nie zabić
+     * żądanie, które monitorujemy.
      */
     private function trySymfonyClient(?string $proxy): ?HttpAsyncClientInterface
     {
@@ -112,16 +116,45 @@ final class HttpClientFactory implements HttpClientFactoryInterface
                 return null;
             }
 
-            $config = ['max_duration' => self::DEFAULT_HTTP_TIMEOUT];
-
-            if (null !== $proxy) {
-                $config['proxy'] = $proxy;
-            }
-
-            return new SymfonyHttplugClient(SymfonyHttpClient::create($config));
+            return new SymfonyHttplugClient(SymfonyHttpClient::create($this->symfonyConfig($proxy)));
         } catch (\Throwable $exception) {
             return null;
         }
+    }
+
+    /**
+     * Zapas dla symfony/http-client starszego niż 6.3 (jedyne wersje na PHP 7.4
+     * i 8.0), gdy `HttplugClient` nie działa bez `php-http/message-factory`.
+     * `Psr18Client` potrzebuje tylko PSR-17 i PSR-18; emulacja klienta
+     * asynchronicznego wysyła zdarzenia tak samo, tylko synchronicznie.
+     */
+    private function trySymfonyPsr18Client(?string $proxy): ?HttpAsyncClientInterface
+    {
+        try {
+            if (!class_exists(SymfonyPsr18Client::class)) {
+                return null;
+            }
+
+            return new EmulatedHttpAsyncClient(
+                new SymfonyPsr18Client(SymfonyHttpClient::create($this->symfonyConfig($proxy)))
+            );
+        } catch (\Throwable $exception) {
+            return null;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function symfonyConfig(?string $proxy): array
+    {
+        $config = ['max_duration' => self::DEFAULT_HTTP_TIMEOUT];
+
+        if (null !== $proxy) {
+            $config['proxy'] = $proxy;
+        }
+
+        return $config;
     }
 
     private function tryGuzzleClient(?string $proxy): ?HttpAsyncClientInterface
